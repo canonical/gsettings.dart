@@ -1,11 +1,8 @@
-To rebuild DConf database:
+To build the compiled test fixtures (requires `dconf-cli` and `libglib2.0-bin`):
 ```
-$ dconf compile dconf/test database
-$ dconf compile dconf/test-file-db-1 database-file-db-1
-$ dconf compile dconf/test-file-db-2 database-file-db-2
+$ tool/build_test_data.sh
 ```
 
-To compile schemas:
-```
-glib-compile-schemas glib-2.0/schemas/
-```
+This compiles the DConf databases from the `database*` keyfiles and the GSettings
+schemas from `glib-2.0/schemas`. The generated files are not checked in because
+their binary format is architecture-dependent.
