@@ -71,7 +71,11 @@ class DConfClient {
     var sources = await _loadSources();
     var keys = <String>{};
     for (var source in sources) {
-      keys.addAll(await source.database.list(dir: dir));
+      try {
+        keys.addAll(await source.database.list(dir: dir));
+      } on FileSystemException {
+        // DConf treats a missing source database as empty.
+      }
     }
     return keys.toList();
   }
@@ -80,9 +84,13 @@ class DConfClient {
   Future<DBusValue?> read(String key) async {
     var sources = await _loadSources();
     for (var source in sources) {
-      var value = await source.database.lookup(key);
-      if (value != null) {
-        return value;
+      try {
+        var value = await source.database.lookup(key);
+        if (value != null) {
+          return value;
+        }
+      } on FileSystemException {
+        // DConf treats a missing source database as empty.
       }
     }
     return null;
@@ -224,12 +232,13 @@ class DConfClient {
 }
 
 DConfEngineSourceUser? _getWritableSource(List<DConfEngineSource> sources) {
-  for (var source in sources) {
-    if (source is DConfEngineSourceUser) {
-      return source;
-    }
+  // DConf only considers a profile writable if the first source is a user-db
+  // or service-db. service-db is not supported, so only user-db is writable.
+  if (sources.isEmpty) {
+    return null;
   }
-  return null;
+  var source = sources.first;
+  return source is DConfEngineSourceUser ? source : null;
 }
 
 class DConfEngineSource {

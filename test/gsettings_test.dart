@@ -1119,7 +1119,7 @@ file-db:$testPath/dconf/test-file-db-2
       expect(await client.read('/com/example/test1/fallback-value'), isNull);
     });
 
-    test('dconf write and notify use user-db with file-db first', () async {
+    test('dconf write and notify use first user-db', () async {
       var server = DBusServer();
       addTearDown(() async => await server.close());
       var clientAddress = await server
@@ -1133,8 +1133,8 @@ file-db:$testPath/dconf/test-file-db-2
       addTearDown(() async => await tempDir.delete(recursive: true));
       var profile = File('${tempDir.path}/profile');
       await profile.writeAsString('''
-file-db:${Directory.current.path}/test/dconf/test-file-db-1
 user-db:test
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
 ''');
 
       var bus = DBusClient(clientAddress);
@@ -1161,6 +1161,27 @@ user-db:test
           equals(DBusString('written')));
     });
 
+    test('dconf profile with non-writable first source cannot write', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+user-db:test
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      await expectLater(
+          client.write(
+              {'/com/example/test1/file-db-value': DBusString('written')}),
+          throwsA(isA<StateError>().having((error) => error.message, 'message',
+              contains('No writable DConf source'))));
+    });
+
     test('dconf file-db only profile cannot write', () async {
       var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
       addTearDown(() async => await tempDir.delete(recursive: true));
@@ -1179,6 +1200,45 @@ file-db:${Directory.current.path}/test/dconf/test-file-db-1
               {'/com/example/test1/file-db-value': DBusString('written')}),
           throwsA(isA<StateError>().having((error) => error.message, 'message',
               contains('No writable DConf source'))));
+    });
+
+    test('dconf missing user-db uses file-db', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var testPath = '${Directory.current.path}/test';
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+user-db:missing-user-db
+file-db:$testPath/dconf/test-file-db-1
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      expect(await client.list('/com/example/test1/'),
+          containsAll(['file-db-value', 'string-value']));
+      expect(await client.read('/com/example/test1/fallback-value'), isNull);
+    });
+
+    test('dconf missing file-db continues profile', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var testPath = '${Directory.current.path}/test';
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${tempDir.path}/does-not-exist
+file-db:$testPath/dconf/test-file-db-2
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-only-value'),
+          equals(DBusString('from-file-db-two')));
+      expect(await client.list('/com/example/test1/'),
+          containsAll(['file-db-value', 'file-db-only-value']));
     });
 
     test('dconf service-db remains unsupported', () async {
