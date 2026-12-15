@@ -49,12 +49,12 @@ class DConfClient {
         _closeSystemBus = systemBus == null {
     _notifyController.onListen = () {
       _loadSources().then((sources) {
-        var source = _getWritableSource(sources);
-        if (source == null) {
+        // file-db sources have no writer to receive change notifications from.
+        if (sources.isEmpty || sources.first is DConfEngineSourceFile) {
           return;
         }
         _notifyController.addStream(DBusRemoteObjectSignalStream(
-                object: source.writer,
+                object: sources.first.writer,
                 interface: 'ca.desrt.dconf.Writer',
                 name: 'Notify',
                 signature: DBusSignature('sass'))

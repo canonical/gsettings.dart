@@ -1161,6 +1161,38 @@ file-db:${Directory.current.path}/test/dconf/test-file-db-1
           equals(DBusString('written')));
     });
 
+    test('dconf notify uses first system-db', () async {
+      var server = DBusServer();
+      addTearDown(() async => await server.close());
+      var clientAddress = await server
+          .listenAddress(DBusAddress.unix(dir: Directory.systemTemp));
+
+      var dconfServer = MockDConfServer(clientAddress);
+      addTearDown(() async => await dconfServer.close());
+      await dconfServer.start();
+
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+system-db:test
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+''');
+
+      var bus = DBusClient(clientAddress);
+      var client = DConfClient(profile: profile.path, systemBus: bus);
+      addTearDown(() async => await client.close());
+
+      var eventFuture = client.notify.first;
+      // Do round trip to server to ensure change is subscribed to.
+      await bus.ping();
+      await dconfServer.setValue(
+          '/com/example/test1/file-db-value', DBusString('changed'));
+      var event = await eventFuture;
+      expect(event.prefix, equals('/com/example/test1/'));
+      expect(event.paths, equals(['file-db-value']));
+    });
+
     test('dconf profile with non-writable first source cannot write', () async {
       var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
       addTearDown(() async => await tempDir.delete(recursive: true));
