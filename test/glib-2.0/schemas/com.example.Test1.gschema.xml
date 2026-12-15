@@ -47,5 +47,14 @@
     <key name="signature-value" type="g">
       <default>signature ''</default>
     </key>
+    <key name="file-db-value" type="s">
+      <default>''</default>
+    </key>
+    <key name="file-db-only-value" type="s">
+      <default>''</default>
+    </key>
+    <key name="fallback-value" type="s">
+      <default>'fallback-default'</default>
+    </key>
   </schema>
 </schemalist>

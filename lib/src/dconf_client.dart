@@ -49,11 +49,12 @@ class DConfClient {
         _closeSystemBus = systemBus == null {
     _notifyController.onListen = () {
       _loadSources().then((sources) {
-        if (sources.isEmpty) {
-          throw 'No DConf source to write to';
+        var source = _getWritableSource(sources);
+        if (source == null) {
+          return;
         }
         _notifyController.addStream(DBusRemoteObjectSignalStream(
-                object: sources[0].writer,
+                object: source.writer,
                 interface: 'ca.desrt.dconf.Writer',
                 name: 'Notify',
                 signature: DBusSignature('sass'))
@@ -90,8 +91,9 @@ class DConfClient {
   /// Sets key values in the dconf database.
   Future<String> write(Map<String, DBusValue?> values) async {
     var sources = await _loadSources();
-    if (sources.isEmpty) {
-      throw 'No DConf source to write to';
+    var source = _getWritableSource(sources);
+    if (source == null) {
+      throw StateError('No writable DConf source in profile');
     }
 
     var changeset = DBusDict(
@@ -102,7 +104,7 @@ class DConfClient {
             DBusMaybe(DBusSignature('v'),
                 value != null ? DBusVariant(value) : null))));
     var codec = GVariantBinaryCodec();
-    var result = await sources[0].writer.callMethod(
+    var result = await source.writer.callMethod(
         'ca.desrt.dconf.Writer',
         'Change',
         [DBusArray.byte(codec.encode(changeset, endian: Endian.host))],
@@ -207,8 +209,10 @@ class DConfClient {
         case 'system-db':
           source = DConfEngineSourceSystem(value, _systemBus);
           break;
+        case 'file-db':
+          source = DConfEngineSourceFile(value);
+          break;
         case 'service-db': // Not implemented
-        case 'file-db': // Not implemented
         default:
           throw "Unknown DConf source: '$line'";
       }
@@ -217,6 +221,15 @@ class DConfClient {
 
     return sources;
   }
+}
+
+DConfEngineSourceUser? _getWritableSource(List<DConfEngineSource> sources) {
+  for (var source in sources) {
+    if (source is DConfEngineSourceUser) {
+      return source;
+    }
+  }
+  return null;
 }
 
 class DConfEngineSource {
@@ -267,6 +280,22 @@ class DConfEngineSourceSystem extends DConfEngineSource {
 
   @override
   String toString() => "$runtimeType('$name')";
+}
+
+class DConfEngineSourceFile extends DConfEngineSource {
+  final String path;
+
+  DConfEngineSourceFile(this.path);
+
+  @override
+  GVariantDatabase get database => GVariantDatabase(path);
+
+  @override
+  DBusRemoteObject get writer =>
+      throw StateError("DConf source '$path' is read-only");
+
+  @override
+  String toString() => "$runtimeType('$path')";
 }
 
 // Build a filename from parts.

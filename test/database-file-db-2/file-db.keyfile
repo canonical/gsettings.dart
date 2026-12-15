@@ -1,0 +1,3 @@
+[com/example/test1]
+file-db-value='from-file-db-two'
+file-db-only-value='from-file-db-two'
