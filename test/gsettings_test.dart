@@ -1273,6 +1273,61 @@ file-db:$testPath/dconf/test-file-db-2
           containsAll(['file-db-value', 'file-db-only-value']));
     });
 
+    test('dconf non-missing file-db errors propagate', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var testPath = '${Directory.current.path}/test';
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${tempDir.path}
+file-db:$testPath/dconf/test-file-db-1
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      await expectLater(client.read('/com/example/test1/file-db-value'),
+          throwsA(isA<FileSystemException>()));
+      await expectLater(client.list('/com/example/test1/'),
+          throwsA(isA<FileSystemException>()));
+    });
+
+    test('dconf notify is quiet for empty profile', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      var errors = <Object>[];
+      var listener = client.notify.listen((_) {}, onError: errors.add);
+      addTearDown(() async => await listener.cancel());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(errors, isEmpty);
+    });
+
+    test('dconf notify is quiet for file-db only profile', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      var errors = <Object>[];
+      var listener = client.notify.listen((_) {}, onError: errors.add);
+      addTearDown(() async => await listener.cancel());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(errors, isEmpty);
+    });
+
     test('dconf service-db remains unsupported', () async {
       var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
       addTearDown(() async => await tempDir.delete(recursive: true));

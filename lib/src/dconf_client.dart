@@ -49,7 +49,8 @@ class DConfClient {
         _closeSystemBus = systemBus == null {
     _notifyController.onListen = () {
       _loadSources().then((sources) {
-        // file-db sources have no writer to receive change notifications from.
+        // Profiles with no sources or a leading file-db have no bus-backed
+        // writer to receive change notifications from.
         if (sources.isEmpty || sources.first is DConfEngineSourceFile) {
           return;
         }
@@ -73,7 +74,10 @@ class DConfClient {
     for (var source in sources) {
       try {
         keys.addAll(await source.database.list(dir: dir));
-      } on FileSystemException {
+      } on FileSystemException catch (error) {
+        if (!_isMissingFileError(error)) {
+          rethrow;
+        }
         // DConf treats a missing source database as empty.
       }
     }
@@ -89,7 +93,10 @@ class DConfClient {
         if (value != null) {
           return value;
         }
-      } on FileSystemException {
+      } on FileSystemException catch (error) {
+        if (!_isMissingFileError(error)) {
+          rethrow;
+        }
         // DConf treats a missing source database as empty.
       }
     }
@@ -306,6 +313,12 @@ class DConfEngineSourceFile extends DConfEngineSource {
   @override
   String toString() => "$runtimeType('$path')";
 }
+
+// ENOENT on POSIX and ERROR_FILE_NOT_FOUND on Windows are both 2.
+const _missingFileErrorCode = 2;
+
+bool _isMissingFileError(FileSystemException error) =>
+    error.osError?.errorCode == _missingFileErrorCode;
 
 // Build a filename from parts.
 String _buildFilename(List<String> parts) {
