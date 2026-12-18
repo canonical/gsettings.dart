@@ -22,6 +22,12 @@ jobs:
       - name: Install dependencies
         run: dart pub get
 
+      - name: Install test fixture tools
+        run: apt-get update && apt-get install -y --no-install-recommends dconf-cli libglib2.0-bin
+
+      - name: Build test fixtures
+        run: tool/build_test_data.sh
+
       - name: Run regression tests
         run: dart test
         env:
@@ -42,6 +48,12 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get
+
+      - name: Install test fixture tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dconf-cli libglib2.0-bin
+
+      - name: Build test fixtures
+        run: tool/build_test_data.sh
 
       - name: Collect coverage
         run: flutter test --coverage

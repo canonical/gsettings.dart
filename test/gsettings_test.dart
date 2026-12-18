@@ -1073,11 +1073,19 @@ void main() {
             'uint64-value',
             'object-path-value',
             'double-value',
-            'byte-value'
+            'byte-value',
+            'file-db-value',
+            'file-db-only-value'
           ]));
 
       expect(await client.read('/com/example/test1/string-value'),
           equals(DBusString('Hello World')));
+
+      // Values from file-db sources are included in profile order.
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      expect(await client.read('/com/example/test1/file-db-only-value'),
+          equals(DBusString('from-file-db-two')));
 
       expect(
           await client.write(
@@ -1085,6 +1093,252 @@ void main() {
           equals(''));
       expect(dconfServer.values['/com/example/test2/string-value'],
           equals(DBusString('Hello World')));
+    });
+
+    test('dconf file-db profile', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var testPath = '${Directory.current.path}/test';
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+# File databases in profile order, with blank lines.
+file-db:$testPath/dconf/test-file-db-1
+
+file-db:$testPath/dconf/test-file-db-2
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      expect(await client.read('/com/example/test1/file-db-only-value'),
+          equals(DBusString('from-file-db-two')));
+      expect(await client.list('/com/example/test1/'),
+          containsAll(['file-db-value', 'file-db-only-value']));
+      expect(await client.read('/com/example/test1/fallback-value'), isNull);
+    });
+
+    test('dconf write and notify use first user-db', () async {
+      var server = DBusServer();
+      addTearDown(() async => await server.close());
+      var clientAddress = await server
+          .listenAddress(DBusAddress.unix(dir: Directory.systemTemp));
+
+      var dconfServer = MockDConfServer(clientAddress);
+      addTearDown(() async => await dconfServer.close());
+      await dconfServer.start();
+
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+user-db:test
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+''');
+
+      var bus = DBusClient(clientAddress);
+      var client = DConfClient(profile: profile.path, sessionBus: bus);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+
+      var eventFuture = client.notify.first;
+      // Do round trip to server to ensure change is subscribed to.
+      await bus.ping();
+      await dconfServer.setValue(
+          '/com/example/test1/file-db-value', DBusString('changed'));
+      var event = await eventFuture;
+      expect(event.prefix, equals('/com/example/test1/'));
+      expect(event.paths, equals(['file-db-value']));
+
+      expect(
+          await client.write(
+              {'/com/example/test1/file-db-value': DBusString('written')}),
+          equals(''));
+      expect(dconfServer.values['/com/example/test1/file-db-value'],
+          equals(DBusString('written')));
+    });
+
+    test('dconf notify uses first system-db', () async {
+      var server = DBusServer();
+      addTearDown(() async => await server.close());
+      var clientAddress = await server
+          .listenAddress(DBusAddress.unix(dir: Directory.systemTemp));
+
+      var dconfServer = MockDConfServer(clientAddress);
+      addTearDown(() async => await dconfServer.close());
+      await dconfServer.start();
+
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+system-db:test
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+''');
+
+      var bus = DBusClient(clientAddress);
+      var client = DConfClient(profile: profile.path, systemBus: bus);
+      addTearDown(() async => await client.close());
+
+      var eventFuture = client.notify.first;
+      // Do round trip to server to ensure change is subscribed to.
+      await bus.ping();
+      await dconfServer.setValue(
+          '/com/example/test1/file-db-value', DBusString('changed'));
+      var event = await eventFuture;
+      expect(event.prefix, equals('/com/example/test1/'));
+      expect(event.paths, equals(['file-db-value']));
+    });
+
+    test('dconf profile with non-writable first source cannot write', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+user-db:test
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      await expectLater(
+          client.write(
+              {'/com/example/test1/file-db-value': DBusString('written')}),
+          throwsA(isA<StateError>().having((error) => error.message, 'message',
+              contains('No writable DConf source'))));
+    });
+
+    test('dconf file-db only profile cannot write', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      await expectLater(
+          client.write(
+              {'/com/example/test1/file-db-value': DBusString('written')}),
+          throwsA(isA<StateError>().having((error) => error.message, 'message',
+              contains('No writable DConf source'))));
+    });
+
+    test('dconf missing user-db uses file-db', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var testPath = '${Directory.current.path}/test';
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+user-db:missing-user-db
+file-db:$testPath/dconf/test-file-db-1
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      expect(await client.list('/com/example/test1/'),
+          containsAll(['file-db-value', 'string-value']));
+      expect(await client.read('/com/example/test1/fallback-value'), isNull);
+    });
+
+    test('dconf missing file-db continues profile', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var testPath = '${Directory.current.path}/test';
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${tempDir.path}/does-not-exist
+file-db:$testPath/dconf/test-file-db-2
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      expect(await client.read('/com/example/test1/file-db-only-value'),
+          equals(DBusString('from-file-db-two')));
+      expect(await client.list('/com/example/test1/'),
+          containsAll(['file-db-value', 'file-db-only-value']));
+    });
+
+    test('dconf non-missing file-db errors propagate', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var testPath = '${Directory.current.path}/test';
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${tempDir.path}
+file-db:$testPath/dconf/test-file-db-1
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      await expectLater(client.read('/com/example/test1/file-db-value'),
+          throwsA(isA<FileSystemException>()));
+      await expectLater(client.list('/com/example/test1/'),
+          throwsA(isA<FileSystemException>()));
+    });
+
+    test('dconf notify is quiet for empty profile', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      var errors = <Object>[];
+      var listener = client.notify.listen((_) {}, onError: errors.add);
+      addTearDown(() async => await listener.cancel());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(errors, isEmpty);
+    });
+
+    test('dconf notify is quiet for file-db only profile', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('''
+file-db:${Directory.current.path}/test/dconf/test-file-db-1
+''');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      var errors = <Object>[];
+      var listener = client.notify.listen((_) {}, onError: errors.add);
+      addTearDown(() async => await listener.cancel());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(errors, isEmpty);
+    });
+
+    test('dconf service-db remains unsupported', () async {
+      var tempDir = await Directory.systemTemp.createTemp('gsettings-test-');
+      addTearDown(() async => await tempDir.delete(recursive: true));
+      var profile = File('${tempDir.path}/profile');
+      await profile.writeAsString('service-db:foo\n');
+
+      var client = DConfClient(profile: profile.path);
+      addTearDown(() async => await client.close());
+
+      await expectLater(client.read('/com/example/test1/string-value'),
+          throwsA(equals("Unknown DConf source: 'service-db:foo'")));
     });
   });
 
@@ -1221,6 +1475,30 @@ void main() {
           equals(DBusSignature('')));
       expect(await settings.get('signature-value'),
           equals(DBusSignature('a{sv}')));
+    });
+
+    test('get - file-db and precedence', () async {
+      var settings = GSettings('com.example.Test1');
+      addTearDown(() async => await settings.close());
+
+      // Values set only in the file-db sources.
+      expect(await settings.isSet('file-db-value'), isTrue);
+      expect(await settings.get('file-db-value'),
+          equals(DBusString('from-file-db-one')));
+      expect(await settings.isSet('file-db-only-value'), isTrue);
+      expect(await settings.get('file-db-only-value'),
+          equals(DBusString('from-file-db-two')));
+
+      // User-db value takes precedence over the file-db override.
+      expect(await settings.get('string-value'),
+          equals(DBusString('Hello World')));
+
+      // No database sets this value, so use the schema default.
+      expect(await settings.isSet('fallback-value'), isFalse);
+      expect(await settings.getDefault('fallback-value'),
+          equals(DBusString('fallback-default')));
+      expect(await settings.get('fallback-value'),
+          equals(DBusString('fallback-default')));
     });
 
     test('get - unset', () async {

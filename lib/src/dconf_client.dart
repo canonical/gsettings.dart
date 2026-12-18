@@ -49,11 +49,13 @@ class DConfClient {
         _closeSystemBus = systemBus == null {
     _notifyController.onListen = () {
       _loadSources().then((sources) {
-        if (sources.isEmpty) {
-          throw 'No DConf source to write to';
+        // Profiles with no sources or a leading file-db have no bus-backed
+        // writer to receive change notifications from.
+        if (sources.isEmpty || sources.first is DConfEngineSourceFile) {
+          return;
         }
         _notifyController.addStream(DBusRemoteObjectSignalStream(
-                object: sources[0].writer,
+                object: sources.first.writer,
                 interface: 'ca.desrt.dconf.Writer',
                 name: 'Notify',
                 signature: DBusSignature('sass'))
@@ -70,7 +72,14 @@ class DConfClient {
     var sources = await _loadSources();
     var keys = <String>{};
     for (var source in sources) {
-      keys.addAll(await source.database.list(dir: dir));
+      try {
+        keys.addAll(await source.database.list(dir: dir));
+      } on FileSystemException catch (error) {
+        if (!_isMissingFileError(error)) {
+          rethrow;
+        }
+        // DConf treats a missing source database as empty.
+      }
     }
     return keys.toList();
   }
@@ -79,9 +88,16 @@ class DConfClient {
   Future<DBusValue?> read(String key) async {
     var sources = await _loadSources();
     for (var source in sources) {
-      var value = await source.database.lookup(key);
-      if (value != null) {
-        return value;
+      try {
+        var value = await source.database.lookup(key);
+        if (value != null) {
+          return value;
+        }
+      } on FileSystemException catch (error) {
+        if (!_isMissingFileError(error)) {
+          rethrow;
+        }
+        // DConf treats a missing source database as empty.
       }
     }
     return null;
@@ -90,8 +106,9 @@ class DConfClient {
   /// Sets key values in the dconf database.
   Future<String> write(Map<String, DBusValue?> values) async {
     var sources = await _loadSources();
-    if (sources.isEmpty) {
-      throw 'No DConf source to write to';
+    var source = _getWritableSource(sources);
+    if (source == null) {
+      throw StateError('No writable DConf source in profile');
     }
 
     var changeset = DBusDict(
@@ -102,7 +119,7 @@ class DConfClient {
             DBusMaybe(DBusSignature('v'),
                 value != null ? DBusVariant(value) : null))));
     var codec = GVariantBinaryCodec();
-    var result = await sources[0].writer.callMethod(
+    var result = await source.writer.callMethod(
         'ca.desrt.dconf.Writer',
         'Change',
         [DBusArray.byte(codec.encode(changeset, endian: Endian.host))],
@@ -207,8 +224,10 @@ class DConfClient {
         case 'system-db':
           source = DConfEngineSourceSystem(value, _systemBus);
           break;
+        case 'file-db':
+          source = DConfEngineSourceFile(value);
+          break;
         case 'service-db': // Not implemented
-        case 'file-db': // Not implemented
         default:
           throw "Unknown DConf source: '$line'";
       }
@@ -217,6 +236,16 @@ class DConfClient {
 
     return sources;
   }
+}
+
+DConfEngineSourceUser? _getWritableSource(List<DConfEngineSource> sources) {
+  // DConf only considers a profile writable if the first source is a user-db
+  // or service-db. service-db is not supported, so only user-db is writable.
+  if (sources.isEmpty) {
+    return null;
+  }
+  var source = sources.first;
+  return source is DConfEngineSourceUser ? source : null;
 }
 
 class DConfEngineSource {
@@ -268,6 +297,28 @@ class DConfEngineSourceSystem extends DConfEngineSource {
   @override
   String toString() => "$runtimeType('$name')";
 }
+
+class DConfEngineSourceFile extends DConfEngineSource {
+  final String path;
+
+  DConfEngineSourceFile(this.path);
+
+  @override
+  GVariantDatabase get database => GVariantDatabase(path);
+
+  @override
+  DBusRemoteObject get writer =>
+      throw StateError("DConf source '$path' is read-only");
+
+  @override
+  String toString() => "$runtimeType('$path')";
+}
+
+// ENOENT on POSIX and ERROR_FILE_NOT_FOUND on Windows are both 2.
+const _missingFileErrorCode = 2;
+
+bool _isMissingFileError(FileSystemException error) =>
+    error.osError?.errorCode == _missingFileErrorCode;
 
 // Build a filename from parts.
 String _buildFilename(List<String> parts) {

@@ -1,2 +1,4 @@
 # Comment here for testing purposes
 user-db:test
+file-db:test/dconf/test-file-db-1
+file-db:test/dconf/test-file-db-2
